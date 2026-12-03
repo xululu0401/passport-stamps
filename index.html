@@ -1,0 +1,833 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>护照上那几枚章</title>
+<style>
+:root{font:16px system-ui,-apple-system,"PingFang SC",sans-serif;color:#263853;background:#f5f7fa}
+*{box-sizing:border-box;margin:0;padding:0}
+body{padding:20px;max-width:1000px;margin:0 auto}
+header{margin-bottom:30px}
+h1{font-size:32px;margin-bottom:8px}
+.subtitle{color:#5f6f85;font-size:14px}
+.panel{background:white;border:1px solid #dce3ec;border-radius:12px;padding:20px;margin-bottom:16px}
+h2{font-size:20px;margin-bottom:16px;color:#2c5282}
+label{display:block;font-size:14px;font-weight:600;margin:12px 0 6px;color:#4a5568}
+input,select,textarea{font:inherit;width:100%;padding:8px 12px;border:1px solid #cbd5e0;border-radius:6px;background:#fff}
+input[type=checkbox]{width:auto;margin-right:6px}
+.inline{display:flex;gap:12px;align-items:flex-end}
+.inline>div{flex:1}
+button{font:inherit;padding:10px 16px;border:1px solid #cbd5e0;border-radius:6px;background:#edf2f7;color:#2d3748;cursor:pointer;margin:4px 4px 4px 0}
+button:hover{background:#e2e8f0}
+button.primary{background:#3182ce;color:white;border-color:#2c5282}
+button.primary:hover{background:#2c5282}
+.trip{background:#f7fafc;padding:12px;border-radius:6px;margin-bottom:8px;border-left:3px solid #4299e1}
+.trip-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.trip-label{font-weight:600;color:#2c5282}
+.trip-dates{font-size:13px;color:#4a5568}
+.btn-remove{padding:4px 8px;font-size:12px;background:#fed7d7;border-color:#fc8181;color:#c53030}
+.summary{background:#ebf8ff;padding:16px;border-radius:8px;border-left:4px solid#3182ce;margin-bottom:16px}
+.summary h3{font-size:16px;margin-bottom:8px;color:#2c5282}
+.summary-row{display:flex;justify-content:space-between;padding:4px 0;font-size:14px}
+.error{background:#fed7d7;color:#c53030;padding:12px;border-radius:6px;margin-bottom:16px}
+.warning{background:#fef5e7;color:#c27803;padding:12px;border-radius:6px;border-left:4px solid #f59e0b}
+.success{background:#d1fae5;color:#065f46;padding:12px;border-radius:6px;border-left:4px solid #10b981}
+table{width:100%;border-collapse:collapse;font-size:14px;margin-top:12px}
+th,td{text-align:left;padding:8px;border-bottom:1px solid #e2e8f0}
+th{background:#f7fafc;font-weight:600;color:#4a5568}
+.violation{background:#fee;padding:8px;border-radius:4px;margin:4px 0;font-size:13px}
+@media(max-width:640px){
+body{padding:12px}
+h1{font-size:24px}
+.inline{flex-direction:column}
+.inline>div{width:100%}
+}
+</style>
+
+<header>
+<h1>护照上那几枚章</h1>
+<p class="subtitle">滚动窗口停留天数计算 · 在「任意 W 天内累计不超过 L 天」规则下管理多次入境</p>
+</header>
+
+<main>
+<div class="panel">
+<h2>规则参数</h2>
+<div class="inline">
+<div>
+<label>窗口长度（天）</label>
+<input type="number" id="windowLen" value="180" min="30" max="730">
+</div>
+<div>
+<label>天数上限</label>
+<input type="number" id="limit" value="90" min="1" max="730">
+</div>
+</div>
+<div class="inline">
+<div>
+<label>单次停留上限（可选）</label>
+<input type="number" id="perEntryMax" placeholder="留空表示无上限" min="1">
+</div>
+<div>
+<label>计日方式</label>
+<select id="countMode">
+<option value="both">入境日和出境日都计入</option>
+<option value="nights">只算过夜数（出境日不算）</option>
+</select>
+</div>
+</div>
+</div>
+
+<div class="panel">
+<h2>已有行程</h2>
+<div id="trips"></div>
+<button onclick="app.addTrip()">➕ 添加行程</button>
+<button onclick="app.loadPreset('schengen')">预设1：Schengen</button>
+<button onclick="app.loadPreset('violation')">预设2：违规示例</button>
+<button onclick="app.loadPreset('single')">预设3：单次上限</button>
+</div>
+
+<div class="panel">
+<h2>查询</h2>
+<div class="inline">
+<div>
+<label>参考日期（快照基准日）</label>
+<input type="date" id="refDate" value="2026-07-01">
+</div>
+<div>
+<label>计划入境日</label>
+<input type="date" id="planEntry" value="2026-07-01">
+</div>
+</div>
+<button class="primary" onclick="app.calculate()">🔍 开始计算</button>
+<button onclick="app.exportCSV()">📄 导出 CSV</button>
+<button onclick="app.exportMD()">📝 导出 Markdown</button>
+<button onclick="app.exportJSON()">💾 导出 JSON</button>
+</div>
+
+<div id="output"></div>
+</main>
+
+<script>
+/* 护照上那几枚章 · 核心计算引擎
+ * 滚动窗口停留天数计算：在「任意 W 天内累计不超过 L 天」规则下，
+ * 计算最大连续停留、违规检测、额度快照、最早入境日等。
+ */
+(function (global) {
+  'use strict';
+
+  // ========== 日期工具 ==========
+  const EPOCH = new Date('1970-01-01T00:00:00Z');
+  
+  function dateToDay(dateStr) {
+    // YYYY-MM-DD → day number (距 1970-01-01 的天数)
+    const d = new Date(dateStr + 'T00:00:00Z');
+    if (isNaN(d.getTime())) return null;
+    return Math.floor((d - EPOCH) / 86400000);
+  }
+
+  function dayToDate(dayNum) {
+    // day number → YYYY-MM-DD
+    const d = new Date(EPOCH.getTime() + dayNum * 86400000);
+    return d.toISOString().slice(0, 10);
+  }
+
+  function parseDate(str) {
+    if (!str || typeof str !== 'string') return null;
+    const m = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return null;
+    const y = parseInt(m[1], 10), mo = parseInt(m[2], 10), d = parseInt(m[3], 10);
+    if (y < 1900 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    const dn = dateToDay(str);
+    if (dn === null) return null;
+    // 验证往返一致
+    if (dayToDate(dn) !== str) return null;
+    return dn;
+  }
+
+  // ========== 行程处理 ==========
+  function tripToDays(entryDay, exitDay, countBothDays) {
+    // 将一次行程转换为 Set<dayNumber>
+    // countBothDays=true: [entry, exit] 都算
+    // countBothDays=false: [entry, exit) 只算过夜，出境日不算
+    const days = new Set();
+    if (entryDay == null) return days;
+    const lastDay = (exitDay == null) ? entryDay : (countBothDays ? exitDay : exitDay - 1);
+    for (let d = entryDay; d <= lastDay; d++) {
+      days.add(d);
+    }
+    return days;
+  }
+
+  function allTripDays(trips, countBothDays, refDay) {
+    // 所有行程的并集；exit=null 视为仍在境内，取 refDay
+    const all = new Set();
+    trips.forEach(function (t) {
+      const e = t.entry;
+      const x = (t.exit == null && refDay != null) ? refDay : t.exit;
+      const days = tripToDays(e, x, countBothDays);
+      days.forEach(function (d) { all.add(d); });
+    });
+    return all;
+  }
+
+  // ========== 滚动窗口逻辑 ==========
+  function countInWindow(allDays, refDay, windowLen) {
+    // 计算 [refDay - windowLen + 1, refDay] 窗口内的停留天数
+    let cnt = 0;
+    const start = refDay - windowLen + 1;
+    for (let d = start; d <= refDay; d++) {
+      if (allDays.has(d)) cnt++;
+    }
+    return cnt;
+  }
+
+  function maxConsecutiveStay(entryDay, allDaysExisting, windowLen, limit, perEntryMax, existingTrips, countBothDays) {
+    // 从 entryDay 入境，最多能连续停留几天？
+    // 返回 { maxDays, latestExit, reason, details }
+    // reason: 'window_limit' | 'per_entry_cap' | 'next_trip' | 'search_limit'
+    
+    if (entryDay == null) return { maxDays: 0, latestExit: null, reason: 'invalid_entry', details: null };
+    
+    // 检查是否与现有行程重叠
+    for (const t of existingTrips) {
+      if (t.entry == null) continue;
+      const tExit = t.exit == null ? entryDay + 365 : t.exit; // exit=null 视为远期
+      if (entryDay >= t.entry && entryDay <= tExit) {
+        return { maxDays: 0, latestExit: null, reason: 'overlap_existing', details: { trip: t } };
+      }
+    }
+    
+    // 找下一个行程的入境日（作为硬边界）
+    let nextTripEntry = null;
+    for (const t of existingTrips) {
+      if (t.entry != null && t.entry > entryDay) {
+        if (nextTripEntry == null || t.entry < nextTripEntry) {
+          nextTripEntry = t.entry;
+        }
+      }
+    }
+    
+    const searchLimit = 400; // 防止无限循环
+    let maxDays = 0;
+    let latestExit = null;
+    let limitReason = null;
+    let limitDetails = null;
+    
+    for (let len = 0; len <= searchLimit; len++) {
+      const exitDay = entryDay + len;
+      
+      // 单次停留上限
+      if (perEntryMax != null && len + 1 > perEntryMax) {
+        limitReason = 'per_entry_cap';
+        limitDetails = { cap: perEntryMax };
+        break;
+      }
+      
+      // 下一个行程边界
+      if (nextTripEntry != null && exitDay >= nextTripEntry) {
+        limitReason = 'next_trip';
+        limitDetails = { nextEntry: nextTripEntry };
+        break;
+      }
+      
+      // 检查这一天的窗口是否会超标
+      // 新增的天是 [entryDay, exitDay]（countBothDays=true）或 [entryDay, exitDay)
+      const newDayEnd = countBothDays ? exitDay : exitDay - 1;
+      if (newDayEnd < entryDay) {
+        // len=0 且不计出境日，实际没有停留
+        maxDays = 0;
+        latestExit = entryDay;
+        continue;
+      }
+      
+      // 合并现有+新增天数
+      const combined = new Set(allDaysExisting);
+      for (let d = entryDay; d <= newDayEnd; d++) {
+        combined.add(d);
+      }
+      
+      // 检查新增的每一天的窗口是否违规
+      let violates = false;
+      for (let checkDay = entryDay; checkDay <= exitDay; checkDay++) {
+        const cnt = countInWindow(combined, checkDay, windowLen);
+        if (cnt > limit) {
+          violates = true;
+          limitReason = 'window_limit';
+          limitDetails = { violationDay: checkDay, count: cnt, limit: limit };
+          break;
+        }
+      }
+      
+      if (violates) break;
+      
+      // 此长度可行
+      maxDays = len + 1;
+      latestExit = exitDay;
+    }
+    
+    if (limitReason == null && maxDays === searchLimit + 1) {
+      limitReason = 'search_limit';
+      limitDetails = { searchLimit: searchLimit };
+    }
+    
+    return { maxDays, latestExit, reason: limitReason, details: limitDetails };
+  }
+
+  function findViolations(allDays, windowLen, limit) {
+    // 检测现有行程中哪些日期的窗口超标
+    // 返回 { hasViolation, violationDays: [{day, count}] }
+    const violations = [];
+    const dayList = Array.from(allDays).sort((a, b) => a - b);
+    
+    dayList.forEach(function (d) {
+      const cnt = countInWindow(allDays, d, windowLen);
+      if (cnt > limit) {
+        violations.push({ day: d, count: cnt, excess: cnt - limit });
+      }
+    });
+    
+    return {
+      hasViolation: violations.length > 0,
+      violationDays: violations
+    };
+  }
+
+  function quotaSnapshot(refDay, allDays, windowLen, limit) {
+    // 截至 refDay 的额度快照
+    const used = countInWindow(allDays, refDay, windowLen);
+    const remaining = Math.max(0, limit - used);
+    
+    // 找最近一次「额度全清」的日期（窗口内天数 = 0）
+    let lastClearDay = null;
+    for (let d = refDay; d >= refDay - windowLen - 365; d--) {
+      const c = countInWindow(allDays, d, windowLen);
+      if (c === 0) {
+        lastClearDay = d;
+        break;
+      }
+    }
+    
+    return { refDay, used, remaining, limit, lastClearDay };
+  }
+
+  function earliestEntry(desiredDays, allDaysExisting, windowLen, limit, perEntryMax, startDay, existingTrips, countBothDays) {
+    // 要停留 desiredDays 天，从 startDay 开始往后找，最早能在哪天入境？
+    // 返回 { found, entryDay, exitDay, reason }
+    
+    if (desiredDays > limit) {
+      return { found: false, entryDay: null, exitDay: null, reason: 'exceeds_limit' };
+    }
+    
+    if (perEntryMax != null && desiredDays > perEntryMax) {
+      return { found: false, entryDay: null, exitDay: null, reason: 'exceeds_per_entry_cap' };
+    }
+    
+    const searchHorizon = 730; // 最多往后搜 2 年
+    for (let offset = 0; offset <= searchHorizon; offset++) {
+      const candidateEntry = startDay + offset;
+      const result = maxConsecutiveStay(candidateEntry, allDaysExisting, windowLen, limit, perEntryMax, existingTrips, countBothDays);
+      
+      if (result.reason === 'overlap_existing') continue; // 跳过重叠日期
+      
+      if (result.maxDays >= desiredDays) {
+        const exitDay = candidateEntry + desiredDays - 1;
+        return { found: true, entryDay: candidateEntry, exitDay: exitDay, maxAllowed: result.maxDays };
+      }
+    }
+    
+    return { found: false, entryDay: null, exitDay: null, reason: 'not_found_within_horizon', searchHorizon };
+  }
+
+  function recoveryTable(refDay, allDays, windowLen, limit, offsets) {
+    // 额度恢复时间表：refDay + offsets[i] 各时点的可用额度
+    return offsets.map(function (off) {
+      const d = refDay + off;
+      const snap = quotaSnapshot(d, allDays, windowLen, limit);
+      return { offset: off, day: d, used: snap.used, remaining: snap.remaining };
+    });
+  }
+
+  // ========== 主计算函数 ==========
+  function calculate(params) {
+    // 输入验证
+    const errors = [];
+    
+    // 规则参数
+    const windowLen = parseInt(params.windowLen, 10);
+    const limit = parseInt(params.limit, 10);
+    const countBothDays = !!params.countBothDays;
+    const perEntryMax = params.perEntryMax ? parseInt(params.perEntryMax, 10) : null;
+    
+    if (isNaN(windowLen) || windowLen < 30 || windowLen > 730) {
+      errors.push('窗口长度必须在 30–730 天之间');
+    }
+    if (isNaN(limit) || limit < 1 || limit > windowLen) {
+      errors.push('天数上限必须在 1 到窗口长度之间');
+    }
+    if (perEntryMax != null && (isNaN(perEntryMax) || perEntryMax < 1 || perEntryMax > limit)) {
+      errors.push('单次停留上限必须在 1 到累计上限之间');
+    }
+    
+    // 参考日期与计划入境日
+    const refDateStr = params.refDate || '2026-07-01';
+    const refDay = parseDate(refDateStr);
+    if (refDay == null) {
+      errors.push('参考日期格式错误');
+    }
+    
+    const planEntryStr = params.planEntry || refDateStr;
+    const planEntryDay = parseDate(planEntryStr);
+    if (planEntryDay == null) {
+      errors.push('计划入境日格式错误');
+    }
+    
+    // 解析行程
+    const trips = (params.trips || []).map(function (t, i) {
+      const e = parseDate(t.entry);
+      const x = t.exit ? parseDate(t.exit) : null;
+      if (e == null) {
+        errors.push('行程 ' + (i + 1) + ' 入境日格式错误');
+      }
+      if (t.exit && x == null) {
+        errors.push('行程 ' + (i + 1) + ' 出境日格式错误');
+      }
+      if (e != null && x != null && x < e) {
+        errors.push('行程 ' + (i + 1) + ' 出境日早于入境日');
+      }
+      return { entry: e, exit: x, label: t.label || ('行程 ' + (i + 1)) };
+    });
+    
+    // 检查重叠
+    for (let i = 0; i < trips.length; i++) {
+      for (let j = i + 1; j < trips.length; j++) {
+        const ti = trips[i], tj = trips[j];
+        if (ti.entry == null || tj.entry == null) continue;
+        const ei = ti.exit == null ? refDay + 365 : ti.exit;
+        const ej = tj.exit == null ? refDay + 365 : tj.exit;
+        // 判断是否重叠：两区间有交集
+        if (Math.max(ti.entry, tj.entry) <= Math.min(ei, ej)) {
+          errors.push('行程「' + ti.label + '」与「' + tj.label + '」重叠');
+        }
+      }
+    }
+    
+    if (errors.length > 0) {
+      return { error: errors.join('；') };
+    }
+    
+    // 计算所有已停留天数
+    const allDays = allTripDays(trips, countBothDays, refDay);
+    
+    // 参考日期快照
+    const snapshot = quotaSnapshot(refDay, allDays, windowLen, limit);
+    
+    // 计划入境的最大停留
+    const planResult = maxConsecutiveStay(planEntryDay, allDays, windowLen, limit, perEntryMax, trips, countBothDays);
+    
+    // 违规检测
+    const violations = findViolations(allDays, windowLen, limit);
+    
+    // 额度恢复表
+    const recovery = recoveryTable(refDay, allDays, windowLen, limit, [0, 7, 14, 30, 60, 90]);
+    
+    // 最早入境日（假设想停 30 天）
+    const desiredStay = 30;
+    const earliest = earliestEntry(desiredStay, allDays, windowLen, limit, perEntryMax, refDay, trips, countBothDays);
+    
+    return {
+      params: {
+        windowLen,
+        limit,
+        countBothDays,
+        perEntryMax,
+        refDate: refDateStr,
+        refDay,
+        planEntry: planEntryStr,
+        planEntryDay
+      },
+      trips: trips.map(function (t) {
+        return {
+          entry: t.entry,
+          exit: t.exit,
+          label: t.label,
+          entryDate: dayToDate(t.entry),
+          exitDate: t.exit ? dayToDate(t.exit) : null,
+          days: t.exit ? (countBothDays ? t.exit - t.entry + 1 : t.exit - t.entry) : null
+        };
+      }),
+      snapshot,
+      planResult,
+      violations,
+      recovery,
+      earliest,
+      summary: {
+        ruleDesc: '任意 ' + windowLen + ' 天内累计不超过 ' + limit + ' 天',
+        countMode: countBothDays ? '入境日和出境日都计入' : '只算过夜数（出境日不算）',
+        perEntryCapDesc: perEntryMax ? ('单次停留上限 ' + perEntryMax + ' 天') : '无单次停留上限',
+        refDate: refDateStr,
+        used: snapshot.used,
+        remaining: snapshot.remaining,
+        planEntry: planEntryStr,
+        planMaxDays: planResult.maxDays,
+        planLatestExit: planResult.latestExit ? dayToDate(planResult.latestExit) : null,
+        hasViolation: violations.hasViolation,
+        violationCount: violations.violationDays.length
+      }
+    };
+  }
+
+  // ========== 导出 ==========
+  const API = {
+    dateToDay: dateToDay,
+    dayToDate: dayToDate,
+    parseDate: parseDate,
+    tripToDays: tripToDays,
+    allTripDays: allTripDays,
+    countInWindow: countInWindow,
+    maxConsecutiveStay: maxConsecutiveStay,
+    findViolations: findViolations,
+    quotaSnapshot: quotaSnapshot,
+    earliestEntry: earliestEntry,
+    recoveryTable: recoveryTable,
+    calculate: calculate
+  };
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = API;
+  } else {
+    global.PassportStampsCore = API;
+  }
+
+})(typeof window !== 'undefined' ? window : global);
+
+</script>
+<script>
+/* 护照上那几枚章 · UI 交互 */
+(function () {
+  'use strict';
+
+  const C = window.PassportStampsCore;
+  const KEY = 'passport-stamps:v1';
+
+  const app = {
+    trips: [],
+
+    init() {
+      this.load();
+      this.render();
+      document.getElementById('windowLen').addEventListener('change', () => this.save());
+      document.getElementById('limit').addEventListener('change', () => this.save());
+      document.getElementById('perEntryMax').addEventListener('input', () => this.save());
+      document.getElementById('countMode').addEventListener('change', () => this.save());
+      document.getElementById('refDate').addEventListener('change', () => this.save());
+      document.getElementById('planEntry').addEventListener('change', () => this.save());
+    },
+
+    getParams() {
+      return {
+        windowLen: document.getElementById('windowLen').value,
+        limit: document.getElementById('limit').value,
+        countBothDays: document.getElementById('countMode').value === 'both',
+        perEntryMax: document.getElementById('perEntryMax').value || null,
+        refDate: document.getElementById('refDate').value,
+        planEntry: document.getElementById('planEntry').value,
+        trips: this.trips
+      };
+    },
+
+    setParams(p) {
+      document.getElementById('windowLen').value = p.windowLen || 180;
+      document.getElementById('limit').value = p.limit || 90;
+      document.getElementById('perEntryMax').value = p.perEntryMax || '';
+      document.getElementById('countMode').value = p.countBothDays ? 'both' : 'nights';
+      document.getElementById('refDate').value = p.refDate || '2026-07-01';
+      document.getElementById('planEntry').value = p.planEntry || '2026-07-01';
+      this.trips = p.trips || [];
+    },
+
+    addTrip(entry = '', exit = '', label = '') {
+      this.trips.push({ entry, exit, label: label || `行程 ${this.trips.length + 1}` });
+      this.render();
+      this.save();
+    },
+
+    removeTrip(index) {
+      this.trips.splice(index, 1);
+      this.render();
+      this.save();
+    },
+
+    editTrip(index, field, value) {
+      this.trips[index][field] = value;
+      this.save();
+    },
+
+    render() {
+      const container = document.getElementById('trips');
+      if (this.trips.length === 0) {
+        container.innerHTML = '<p style="color:#718096;font-size:14px;padding:12px 0">暂无行程，点击「添加行程」开始</p>';
+        return;
+      }
+
+      container.innerHTML = this.trips.map((t, i) => `
+        <div class="trip">
+          <div class="trip-header">
+            <input type="text" value="${this.esc(t.label)}" onchange="app.editTrip(${i},'label',this.value)" style="width:200px;font-size:14px;font-weight:600;border:none;background:transparent;padding:2px">
+            <button class="btn-remove" onclick="app.removeTrip(${i})">删除</button>
+          </div>
+          <div class="inline">
+            <div>
+              <label style="font-size:12px">入境日</label>
+              <input type="date" value="${t.entry}" onchange="app.editTrip(${i},'entry',this.value)">
+            </div>
+            <div>
+              <label style="font-size:12px">出境日（留空表示仍在境内）</label>
+              <input type="date" value="${t.exit || ''}" onchange="app.editTrip(${i},'exit',this.value)">
+            </div>
+          </div>
+        </div>
+      `).join('');
+    },
+
+    calculate() {
+      const params = this.getParams();
+      const result = C.calculate(params);
+      this.displayResult(result);
+    },
+
+    displayResult(r) {
+      const out = document.getElementById('output');
+      
+      if (r.error) {
+        out.innerHTML = `<div class="error"><strong>输入错误</strong><br>${this.esc(r.error)}</div>`;
+        return;
+      }
+
+      const s = r.summary;
+      let html = '';
+
+      // 摘要
+      html += `<div class="summary">
+        <h3>规则：${this.esc(s.ruleDesc)}</h3>
+        <div class="summary-row"><span>计日方式</span><span>${this.esc(s.countMode)}</span></div>
+        ${s.perEntryCapDesc ? `<div class="summary-row"><span>单次上限</span><span>${this.esc(s.perEntryCapDesc)}</span></div>` : ''}
+        <div class="summary-row"><span>参考日期</span><span>${s.refDate}</span></div>
+        <div class="summary-row"><strong>已用 ${s.used} 天</strong><strong>剩余 ${s.remaining} 天</strong></div>
+      </div>`;
+
+      // 计划入境结果
+      html += `<div class="panel">
+        <h2>计划入境：${s.planEntry}</h2>`;
+      
+      if (r.planResult.maxDays === 0) {
+        html += `<div class="warning">❌ 无法在此日期入境：${this.esc(r.planResult.reason)}</div>`;
+      } else {
+        html += `<div class="success">
+          ✅ 最多可停留 <strong>${r.planResult.maxDays} 天</strong><br>
+          最晚出境日：${s.planLatestExit || '未知'}<br>
+          限制原因：${this.reasonText(r.planResult.reason)}
+        </div>`;
+      }
+      html += `</div>`;
+
+      // 违规检测
+      if (r.violations.hasViolation) {
+        html += `<div class="panel">
+          <h2>⚠️ 违规检测</h2>
+          <p style="color:#c53030;margin-bottom:12px">检测到 ${r.violations.violationDays.length} 个违规日期：</p>`;
+        r.violations.violationDays.slice(0, 10).forEach(v => {
+          html += `<div class="violation">
+            ${C.dayToDate(v.day)}：窗口内累计 ${v.count} 天（超出 ${v.excess} 天）
+          </div>`;
+        });
+        if (r.violations.violationDays.length > 10) {
+          html += `<p style="font-size:12px;color:#718096">（还有 ${r.violations.violationDays.length - 10} 个违规日期未显示）</p>`;
+        }
+        html += `</div>`;
+      }
+
+      // 额度恢复表
+      html += `<div class="panel">
+        <h2>额度恢复时间表</h2>
+        <table>
+          <thead><tr><th>日期</th><th>已用天数</th><th>剩余额度</th></tr></thead>
+          <tbody>`;
+      r.recovery.forEach(row => {
+        html += `<tr>
+          <td>${C.dayToDate(row.day)}</td>
+          <td>${row.used}</td>
+          <td>${row.remaining}</td>
+        </tr>`;
+      });
+      html += `</tbody></table></div>`;
+
+      // 行程列表
+      if (r.trips.length > 0) {
+        html += `<div class="panel">
+          <h2>行程汇总</h2>
+          <table>
+            <thead><tr><th>标签</th><th>入境日</th><th>出境日</th><th>停留天数</th></tr></thead>
+            <tbody>`;
+        r.trips.forEach(t => {
+          html += `<tr>
+            <td>${this.esc(t.label)}</td>
+            <td>${t.entryDate}</td>
+            <td>${t.exitDate || '（仍在境内）'}</td>
+            <td>${t.days !== null ? t.days : '-'}</td>
+          </tr>`;
+        });
+        html += `</tbody></table></div>`;
+      }
+
+      out.innerHTML = html;
+    },
+
+    reasonText(r) {
+      const map = {
+        'window_limit': '滚动窗口限制',
+        'per_entry_cap': '单次停留上限',
+        'next_trip': '下一个行程冲突',
+        'overlap_existing': '与现有行程重叠',
+        'search_limit': '搜索上限'
+      };
+      return map[r] || r;
+    },
+
+    loadPreset(name) {
+      if (name === 'schengen') {
+        this.setParams({
+          windowLen: 180,
+          limit: 90,
+          countBothDays: true,
+          perEntryMax: null,
+          refDate: '2026-07-01',
+          planEntry: '2026-07-01',
+          trips: [
+            { entry: '2026-01-10', exit: '2026-01-24', label: '冬季旅行' },
+            { entry: '2026-03-05', exit: '2026-03-19', label: '春季旅行' },
+            { entry: '2026-05-20', exit: '2026-06-13', label: '夏季旅行' }
+          ]
+        });
+      } else if (name === 'violation') {
+        this.setParams({
+          windowLen: 180,
+          limit: 90,
+          countBothDays: true,
+          perEntryMax: null,
+          refDate: '2026-07-01',
+          planEntry: '2026-07-01',
+          trips: [
+            { entry: '2026-01-10', exit: '2026-02-28', label: '第一段（50天）' },
+            { entry: '2026-03-01', exit: '2026-04-20', label: '第二段（51天）' }
+          ]
+        });
+      } else if (name === 'single') {
+        this.setParams({
+          windowLen: 365,
+          limit: 60,
+          countBothDays: true,
+          perEntryMax: 30,
+          refDate: '2026-07-01',
+          planEntry: '2026-07-01',
+          trips: []
+        });
+      }
+      this.render();
+      this.save();
+      this.calculate();
+    },
+
+    exportCSV() {
+      const params = this.getParams();
+      const r = C.calculate(params);
+      if (r.error) return alert(r.error);
+      
+      let csv = 'label,entry,exit,days\n';
+      r.trips.forEach(t => {
+        csv += `"${t.label}","${t.entryDate}","${t.exitDate || ''}",${t.days || ''}\n`;
+      });
+      this.download('行程.csv', csv);
+    },
+
+    exportMD() {
+      const params = this.getParams();
+      const r = C.calculate(params);
+      if (r.error) return alert(r.error);
+      
+      let md = `# 护照上那几枚章 · 计算结果\n\n`;
+      md += `**规则**：${r.summary.ruleDesc}\n`;
+      md += `**计日方式**：${r.summary.countMode}\n`;
+      md += `**参考日期**：${r.summary.refDate}\n`;
+      md += `**已用 / 剩余**：${r.summary.used} / ${r.summary.remaining} 天\n\n`;
+      
+      md += `## 计划入境：${r.summary.planEntry}\n\n`;
+      md += `最多可停留 **${r.planResult.maxDays} 天**，最晚出境日 ${r.summary.planLatestExit}\n\n`;
+      
+      if (r.violations.hasViolation) {
+        md += `## ⚠️ 违规检测\n\n`;
+        md += `检测到 ${r.violations.violationDays.length} 个违规日期\n\n`;
+      }
+      
+      md += `## 行程汇总\n\n`;
+      md += `| 标签 | 入境日 | 出境日 | 停留天数 |\n`;
+      md += `|------|--------|--------|----------|\n`;
+      r.trips.forEach(t => {
+        md += `| ${t.label} | ${t.entryDate} | ${t.exitDate || '-'} | ${t.days || '-'} |\n`;
+      });
+      
+      this.download('计算结果.md', md);
+    },
+
+    exportJSON() {
+      const params = this.getParams();
+      const r = C.calculate(params);
+      if (r.error) return alert(r.error);
+      this.download('结果.json', JSON.stringify(r, null, 2));
+    },
+
+    download(filename, content) {
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    },
+
+    save() {
+      const data = {
+        windowLen: document.getElementById('windowLen').value,
+        limit: document.getElementById('limit').value,
+        perEntryMax: document.getElementById('perEntryMax').value,
+        countMode: document.getElementById('countMode').value,
+        refDate: document.getElementById('refDate').value,
+        planEntry: document.getElementById('planEntry').value,
+        trips: this.trips
+      };
+      localStorage.setItem(KEY, JSON.stringify(data));
+    },
+
+    load() {
+      try {
+        const data = JSON.parse(localStorage.getItem(KEY) || '{}');
+        if (data.trips) {
+          this.setParams(data);
+        }
+      } catch (e) {
+        console.error('Failed to load from localStorage', e);
+      }
+    },
+
+    esc(str) {
+      const div = document.createElement('div');
+      div.textContent = str;
+      return div.innerHTML;
+    }
+  };
+
+  window.app = app;
+  window.addEventListener('DOMContentLoaded', () => app.init());
+})();
+
+</script>
