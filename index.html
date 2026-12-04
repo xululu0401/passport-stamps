@@ -102,6 +102,7 @@ h1{font-size:24px}
 <button onclick="app.exportCSV()">📄 导出 CSV</button>
 <button onclick="app.exportMD()">📝 导出 Markdown</button>
 <button onclick="app.exportJSON()">💾 导出 JSON</button>
+<button onclick="app.exportPNG()">🖼️ 导出 PNG</button>
 </div>
 
 <div id="output"></div>
@@ -539,7 +540,16 @@ h1{font-size:24px}
       document.getElementById('windowLen').value = p.windowLen || 180;
       document.getElementById('limit').value = p.limit || 90;
       document.getElementById('perEntryMax').value = p.perEntryMax || '';
-      document.getElementById('countMode').value = p.countBothDays ? 'both' : 'nights';
+      
+      // 兼容两种格式：countBothDays (布尔) 或 countMode (字符串)
+      if (p.countBothDays !== undefined) {
+        document.getElementById('countMode').value = p.countBothDays ? 'both' : 'nights';
+      } else if (p.countMode !== undefined) {
+        document.getElementById('countMode').value = p.countMode;
+      } else {
+        document.getElementById('countMode').value = 'both'; // 默认值
+      }
+      
       document.getElementById('refDate').value = p.refDate || '2026-07-01';
       document.getElementById('planEntry').value = p.planEntry || '2026-07-01';
       this.trips = p.trips || [];
@@ -783,6 +793,111 @@ h1{font-size:24px}
       const r = C.calculate(params);
       if (r.error) return alert(r.error);
       this.download('结果.json', JSON.stringify(r, null, 2));
+    },
+
+    exportPNG() {
+      const params = this.getParams();
+      const r = C.calculate(params);
+      if (r.error) return alert(r.error);
+      
+      // 创建canvas
+      const canvas = document.createElement('canvas');
+      canvas.width = 1200;
+      canvas.height = 800;
+      const ctx = canvas.getContext('2d');
+      
+      // 背景
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      
+      // 标题
+      ctx.fillStyle = '#1a202c';
+      ctx.font = 'bold 32px -apple-system, sans-serif';
+      ctx.fillText('护照上那几枚章 · 计算结果', 40, 60);
+      
+      // 规则信息
+      ctx.font = '18px -apple-system, sans-serif';
+      ctx.fillStyle = '#4a5568';
+      let y = 120;
+      ctx.fillText(`规则：${r.summary.ruleDesc}`, 40, y);
+      y += 35;
+      ctx.fillText(`计日方式：${r.summary.countMode}`, 40, y);
+      y += 35;
+      ctx.fillText(`参考日期：${r.summary.refDate}`, 40, y);
+      
+      // 额度快照
+      y += 60;
+      ctx.font = 'bold 24px -apple-system, sans-serif';
+      ctx.fillStyle = '#2d3748';
+      ctx.fillText('额度快照', 40, y);
+      
+      y += 45;
+      ctx.font = '20px -apple-system, sans-serif';
+      ctx.fillStyle = r.summary.remaining > 0 ? '#38a169' : '#e53e3e';
+      ctx.fillText(`已用 ${r.summary.used} 天 / 剩余 ${r.summary.remaining} 天`, 40, y);
+      
+      // 计划入境
+      y += 60;
+      ctx.font = 'bold 24px -apple-system, sans-serif';
+      ctx.fillStyle = '#2d3748';
+      ctx.fillText(`计划入境：${r.summary.planEntry}`, 40, y);
+      
+      y += 45;
+      ctx.font = '20px -apple-system, sans-serif';
+      ctx.fillStyle = '#1a202c';
+      ctx.fillText(`最多可停留 ${r.planResult.maxDays} 天`, 40, y);
+      y += 35;
+      ctx.fillText(`最晚出境日：${r.summary.planLatestExit}`, 40, y);
+      
+      // 违规检测
+      if (r.violations.hasViolation) {
+        y += 60;
+        ctx.font = 'bold 24px -apple-system, sans-serif';
+        ctx.fillStyle = '#e53e3e';
+        ctx.fillText('⚠️ 违规检测', 40, y);
+        
+        y += 45;
+        ctx.font = '20px -apple-system, sans-serif';
+        ctx.fillText(`检测到 ${r.violations.violationDays.length} 个违规日期`, 40, y);
+      } else {
+        y += 60;
+        ctx.font = '20px -apple-system, sans-serif';
+        ctx.fillStyle = '#38a169';
+        ctx.fillText('✓ 未发现违规', 40, y);
+      }
+      
+      // 行程汇总
+      y += 60;
+      ctx.font = 'bold 24px -apple-system, sans-serif';
+      ctx.fillStyle = '#2d3748';
+      ctx.fillText('行程汇总', 40, y);
+      
+      y += 45;
+      ctx.font = '16px -apple-system, sans-serif';
+      ctx.fillStyle = '#4a5568';
+      r.trips.slice(0, 8).forEach(t => {
+        ctx.fillText(`${t.label}：${t.entryDate} 至 ${t.exitDate || '(在境内)'} · ${t.days || '-'} 天`, 40, y);
+        y += 30;
+      });
+      
+      if (r.trips.length > 8) {
+        ctx.fillText(`... 还有 ${r.trips.length - 8} 个行程`, 40, y);
+      }
+      
+      // 底部标注
+      ctx.font = '14px -apple-system, sans-serif';
+      ctx.fillStyle = '#a0aec0';
+      ctx.fillText('生成时间：' + new Date().toLocaleString('zh-CN'), 40, canvas.height - 30);
+      
+      // 转换为blob并下载
+      canvas.toBlob(blob => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = '护照计算结果.png';
+        a.click();
+        URL.revokeObjectURL(url);
+      }, 'image/png');
     },
 
     download(filename, content) {
